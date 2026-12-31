@@ -8,7 +8,10 @@ const distToButton = s => Math.hypot(s.x - HOUSE.x, s.y - HOUSE.y);
 const inHouse = s => s.active && distToButton(s) < HOUSE.r + STONE_R;
 
 // stones: all stones this end; stonesLeft: yellow stones including this throw.
-export function planAiShot(stones, stonesLeft) {
+// grooves: ice grooves carved this end — the CPU reads them like a skip would:
+// if a groove runs toward its target it aims into the groove and lets the
+// ice do the steering, so it needs less curl compensation.
+export function planAiShot(stones, stonesLeft, grooves = []) {
   const reds = stones.filter(s => s.team === 'red' && inHouse(s))
     .sort((a, b) => distToButton(a) - distToButton(b));
   const yellows = stones.filter(s => s.team === 'yellow' && inHouse(s))
@@ -32,7 +35,12 @@ export function planAiShot(stones, stonesLeft) {
 
   const dist = Math.hypot(target.x - HACK.x, target.y - HACK.y);
   // Curl bends the stone sideways ~45px at this spin; aim off to compensate.
-  const curlOffset = spin * 52;
+  // A groove passing near the target will capture and guide the stone, so
+  // the CPU trusts the groove and compensates less.
+  const grooveNearTarget = grooves.some(g =>
+    Math.hypot((g.x1 + g.x2) / 2 - target.x, (g.y1 + g.y2) / 2 - target.y) < 150);
+  if (grooveNearTarget && label === 'DRAW') label = 'GROOVE RIDE';
+  const curlOffset = spin * (grooveNearTarget ? 26 : 52);
   const aimY = target.y - curlOffset;
   const angle = Math.atan2(aimY - HACK.y, target.x - HACK.x) + gauss(0.0055);
   const speed = speedToReach(dist, finalSpeed) * (1 + gauss(0.016));

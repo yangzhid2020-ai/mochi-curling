@@ -1,4 +1,6 @@
-// Mochi Curling — make.fun entry program (Node 22, standard library only).
+// Mochi Curling v2 "Groove" edition — make.fun entry program (Node 22,
+// standard library only). v2 adds the signature ice groove (sweeping carves
+// a channel later stones ride), broadcast commentary and slow-motion.
 // The game is the game/ folder beside this file: plain static files a desktop
 // browser loads offline (game/index.html plus ES modules, no library, no
 // network request). This program hands it in: it copies game/ and
@@ -39,7 +41,7 @@ const caps: DossierCaps = {
 };
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log('Mochi Curling: game/ and screenshots/ copied, dossier.json written.');
+  console.log('Mochi Curling v2 Groove: game/ and screenshots/ copied, dossier.json written.');
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   console.error(refusalReport(out, 'game', caps, err));

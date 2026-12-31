@@ -13,6 +13,7 @@ import { drawGame } from './render.js';
 import {
   unlockAudio, setMuted, setSlideLevel, setSweepLevel,
   sndThrow, sndClick, sndScore, sndButton, sndHogged,
+  sndBigHit, sndConfetti, sndGroove,
 } from './audio.js';
 
 const cv = document.getElementById('game');
@@ -47,7 +48,19 @@ const state = {
   banner: null, bannerTimer: 0, aiTimer: 0, slideTimer: 0,
   hint: '', paused: false, muted: false, time: 0, timeScale: 1, shake: 0,
   lastThrowLabel: '', shotMode, throwAnim: 0, guardSnapshot: null,
+  // v2 Groove edition: ice grooves carved by sweeping (cleared each end),
+  // broadcast commentary lower-third, and slow-motion camera push-ins.
+  grooves: [], grooveTip: null, grooveAnnounced: false, rodeAnnounced: false,
+  commentary: null, commentaryTimer: 0,
+  slowmo: 0, slowmoUsed: false, camZoom: 1, scorePop: 0,
 };
+
+// Broadcast commentary: short play-by-play line in a lower-third bar.
+function say(text, seconds = 2.6) {
+  state.commentary = text;
+  state.commentaryTimer = seconds;
+  state.commentaryAge = 0;
+}
 const keys = new Set();
 let mouse = { x: HOUSE.x, y: HOUSE.y, speed: 0, lastX: 0, lastY: 0, lastT: 0 };
 
@@ -83,6 +96,9 @@ function startMatch() {
 }
 function startEnd() {
   state.stones = []; state.trail = []; state.particles = [];
+  state.grooves = []; state.grooveTip = null;      // fresh ice every end
+  state.grooveAnnounced = false; state.rodeAnnounced = false;
+  state.slowmo = 0; state.slowmoUsed = false; state.camZoom = 1; state.timeScale = 1;
   state.thrown = { red: 0, yellow: 0 };
   state.turnTeam = otherTeam(state.hammer);       // hammer throws last
   state.phase = 'aim';
@@ -91,6 +107,9 @@ function startEnd() {
     sub: `${TEAMS[state.hammer].name} has the hammer (last stone)`,
   };
   state.bannerTimer = 1.6;
+  say(state.end === 1
+    ? 'Welcome to the Mochi Cup — sweep hard and carve the ice!'
+    : `End ${state.end} — ${TEAMS[state.hammer].name} holds the hammer.`, 3.0);
   beginTurn();
 }
 function beginTurn() {
@@ -122,10 +141,19 @@ function throwStone(team, angle, power, spin, label = '') {
   state.activeStoneId = stone.id;
   state.phase = 'sliding';
   state.slideTimer = 0;
+  state.grooveTip = null;                 // new throw, new brush chain
+  state.rodeAnnounced = false;
   state.lastThrowLabel = label;
   state.throwAnim = 0.85;
+  state.slowmoUsed = false;
   state.banner = label ? { title: `${TEAMS[team].name}: ${label}`, sub: '' } : null;
   state.bannerTimer = label ? 1.1 : 0;
+  const total = state.thrown.red + state.thrown.yellow;
+  if (total === STONES_PER_END * 2) say('Last stone of the end — everything rides on this one!');
+  else if (label === 'TAKEOUT') say(`${TEAMS[team].name} calls the takeout — here it comes!`);
+  else if (label === 'GUARD') say(`${TEAMS[team].name} lays a guard in front of the house.`);
+  else if (label === 'GROOVE RIDE') say(`${TEAMS[team].name} rides the groove toward the house!`);
+  else if (label === 'DRAW') say(`${TEAMS[team].name} draws toward the button…`);
   sndThrow();
   setHint();
   return stone;
@@ -168,6 +196,13 @@ function onAllStopped() {
   }
   if (thrown && thrown.active && !thrown.touched && thrown.x < HOG_X) removeStone(thrown, 'hogged');
   enforceBounds();
+  // play-by-play on where the thrown stone finished
+  if (thrown && thrown.active) {
+    const d = Math.hypot(thrown.x - HOUSE.x, thrown.y - HOUSE.y);
+    if (d < 26) say(`Right on the button! What a draw from ${TEAMS[thrown.team].name}!`);
+    else if (d < HOUSE.r) say(`${TEAMS[thrown.team].name} sits in the house — shot stone pressure builds.`);
+    else if (thrown.x > HOG_X && thrown.x < HOUSE.x - HOUSE.r) say('A guard out front — the house is protected.');
+  }
   state.sweeping = false;
   setSlideLevel(0); setSweepLevel(false);
   const totalThrown = state.thrown.red + state.thrown.yellow;
@@ -178,10 +213,17 @@ function onAllStopped() {
 
 function finishEnd() {
   const { team, points } = computeScore(state.stones);
+  const leaderBefore = Math.sign(state.score.red - state.score.yellow);
   if (team) {
     state.score[team] += points;
     state.hammer = otherTeam(team);               // scorer throws first next end
   }                                                // blank end: hammer unchanged
+  const leaderAfter = Math.sign(state.score.red - state.score.yellow);
+  if (!team) say('Blank end — nobody scores, the hammer stays put.', 3.2);
+  else if (leaderAfter !== 0 && leaderAfter !== leaderBefore)
+    say(`${TEAMS[team].name} takes the lead, ${state.score.red}–${state.score.yellow}!`, 3.4);
+  else if (points >= 3) say(`A big end! ${TEAMS[team].name} piles up ${points} points!`, 3.4);
+  else say(`${TEAMS[team].name} scores ${points} — Red ${state.score.red}, Yellow ${state.score.yellow}.`, 3.2);
   state.phase = 'endScore';
   state.banner = team
     ? { title: `${TEAMS[team].name} SCORES ${points}`, sub: `End ${state.end} · Red ${state.score.red} — ${state.score.yellow} Yellow` }
@@ -198,6 +240,7 @@ function finishEnd() {
     }
   }
   sndScore(team === 'red');
+  if (team) { sndConfetti(); state.scorePop = 1; }  // broadcast score pop
   setHint();
 }
 function afterEndBanner() {
@@ -242,9 +285,22 @@ function setupShotScene(mode) {
     const t = i / 45;
     state.trail.push({ x: 430 + t * 520, y: HOUSE.y - 64 + Math.sin(t * 5.2) * 26 + t * 38, a: 0.35 + t * 0.65 });
   }
+  // a carved ice groove sweeping down the sheet into the house (v2 signature)
+  {
+    let px = 448, py = HOUSE.y + 58;
+    for (let i = 1; i <= 30; i++) {
+      const t = i / 30;
+      const x = 448 + t * 512;
+      const y = HOUSE.y + 58 - Math.sin(t * Math.PI * 0.92) * 96 + t * 30;
+      state.grooves.push({ x1: px, y1: py, x2: x, y2: y, team: 'red' });
+      px = x; py = y;
+    }
+    state.grooveAnnounced = true;
+  }
   if (mode === 'start') {
     state.phase = 'title';
     state.hint = 'Click to start the match';
+    say('Sweep to carve a groove — later stones ride the ice you shape.', 99);
   } else if (mode === 'play') {
     state.phase = 'sliding';
     state.thrown = { red: 3, yellow: 2 };
@@ -252,7 +308,7 @@ function setupShotScene(mode) {
     s.vx = 240; s.spin = 0.5;
     state.activeStoneId = s.id;
     state.sweeping = true;
-    state.banner = { title: 'SWEEP! SWEEP!', sub: 'Brushing extends the slide' };
+    say('SWEEP! The groove bends the stone toward the button!', 99);
     state.hint = 'Hold SPACE / mouse to sweep the stone farther';
     for (let i = 0; i < 26; i++) {
       state.particles.push({
@@ -266,6 +322,8 @@ function setupShotScene(mode) {
     state.score = { red: 5, yellow: 3 };
     state.thrown = { red: 4, yellow: 4 };
     state.hint = 'Click for a rematch';
+    state.bannerTimer = 1.6; state.scorePop = 1;   // crowd mid-celebration
+    say('Red takes the cup, 5–3 — the groove made the difference!', 99);
   }
 }
 
@@ -302,10 +360,26 @@ function update(dt) {
   if (state.phase === 'aim' && state.turnTeam === 'yellow' && !shotMode) {
     state.aiTimer -= dt;
     if (state.aiTimer <= 0) {
-      const plan = planAiShot(state.stones, STONES_PER_END - state.thrown.yellow);
+      const plan = planAiShot(state.stones, STONES_PER_END - state.thrown.yellow, state.grooves);
       throwStone('yellow', plan.angle, plan.power, plan.spin, plan.label);
     }
   }
+  // commentary lower-third lifetime (real seconds, slow-mo proof)
+  if (state.commentaryTimer > 0) {
+    state.commentaryTimer -= dt / Math.max(0.05, state.timeScale);
+    state.commentaryAge = (state.commentaryAge || 0) + dt / Math.max(0.05, state.timeScale);
+    if (state.commentaryTimer <= 0) state.commentary = null;
+  }
+  state.scorePop = Math.max(0, (state.scorePop || 0) - dt * 1.8);
+  // slow-motion: 0.35x for a breath, camera pushes toward the house,
+  // then everything eases back. Any input cancels it (see input handlers).
+  if (state.slowmo > 0) {
+    state.slowmo -= dt / 0.35;
+    state.timeScale = state.slowmo > 0 ? 0.35 : 1;
+  } else state.timeScale = 1;
+  const zoomTarget = state.slowmo > 0 ? 1.16 : 1;
+  // frame-rate independent exponential smoothing (camera-systems skill)
+  state.camZoom += (zoomTarget - state.camZoom) * (1 - Math.exp(-3.4 * dt / Math.max(0.05, state.timeScale)));
   if (state.phase === 'sliding' && !shotMode) {
     state.slideTimer += dt;
     const active = state.stones.find(s => s.id === state.activeStoneId);
@@ -317,8 +391,25 @@ function update(dt) {
       else sweeping = active.x < HOUSE.x - 120 && speedOf(active) < 330 && state.lastThrowLabel !== 'TAKEOUT';
     }
     state.sweeping = sweeping;
-    const events = stepStones(state.stones, dt, sweeping ? state.activeStoneId : -1);
+    const events = stepStones(state.stones, dt, sweeping ? state.activeStoneId : -1, state.grooves);
+    // decisive moment -> slow-motion push-in: last stone reaching the house
+    // end of the sheet, or a heavy collision among stones in the house.
+    const totalThrown = state.thrown.red + state.thrown.yellow;
+    if (!state.slowmoUsed && active && active.active && speedOf(active) > 60 &&
+        totalThrown >= STONES_PER_END * 2 && active.x > HOUSE.x - 300) {
+      state.slowmo = 1.5; state.slowmoUsed = true;
+      say('Slow motion — the last stone decides the end…', 2.2);
+    }
     for (const e of events) {
+      if (!state.slowmoUsed && e.impact > 190 &&
+          Math.hypot(e.b.x - HOUSE.x, e.b.y - HOUSE.y) < HOUSE.r + 60) {
+        state.slowmo = 1.2; state.slowmoUsed = true;
+        sndBigHit();
+        say('CRACK! A heavy hit in the house!', 2.4);
+      } else if (e.impact > 150) {
+        sndBigHit();
+        say('CRACK! Granite on granite — what a takeout!', 2.2);
+      }
       if (e.impact > 22) {
         sndClick(e.impact); state.shake = Math.min(5, e.impact / 90);
         for (let i = 0; i < 10; i++) {        // granite spark burst at contact
@@ -332,8 +423,31 @@ function update(dt) {
       }
     }
     enforceBounds();
+    if (active && active.inGroove && !state.rodeAnnounced && speedOf(active) > 40) {
+      state.rodeAnnounced = true;
+      say('It catches the groove — the ice itself is steering the stone!', 2.8);
+    }
     if (sweeping && active) {
       state.trail.push({ x: active.x, y: active.y, a: 1 });
+      // Carve the groove: brush point just ahead of the stone, chained into
+      // segments. It stays in the ice for the rest of the end.
+      const sp = speedOf(active);
+      const bx = active.x + (sp > 1 ? active.vx / sp : 1) * 30;
+      const by = active.y + (sp > 1 ? active.vy / sp : 0) * 30;
+      if (!state.grooveTip || Math.hypot(bx - state.grooveTip.x, by - state.grooveTip.y) > 15) {
+        if (state.grooveTip && state.grooves.length < 700) {
+          state.grooves.push({
+            x1: state.grooveTip.x, y1: state.grooveTip.y, x2: bx, y2: by,
+            team: active.team,
+          });
+          if (!state.grooveAnnounced && state.grooves.length >= 6) {
+            state.grooveAnnounced = true;
+            sndGroove();
+            say('A groove is carved in the ice — later stones will ride it!', 3.2);
+          }
+        }
+        state.grooveTip = { x: bx, y: by };
+      }
       for (let i = 0; i < 3; i++) {
         state.particles.push({
           x: active.x + 22 + Math.random() * 36, y: active.y + (Math.random() - 0.5) * 74,
@@ -366,6 +480,7 @@ cv.addEventListener('pointermove', e => {
 });
 cv.addEventListener('pointerdown', e => {
   unlockAudio();
+  state.slowmo = 0;                       // tap skips the slow-motion replay feel
   const p = toGame(e);
   if (p.x > W - 72 && p.y < 64) {                  // sound button
     state.muted = setMuted(!state.muted); sndButton(); return;

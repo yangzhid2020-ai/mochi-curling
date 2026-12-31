@@ -1,4 +1,4 @@
-// Mochi Curling — rink geometry, physics constants and team colours.
+// Mochi Curling v2 "Groove" — rink geometry, physics constants, team colours.
 // The sheet is drawn side-on from above: hack on the left, house on the right.
 export const W = 1280;
 export const H = 720;
@@ -38,6 +38,16 @@ export const curlAccel = (spin, speed, sweeping = false) =>
 
 export const RESTITUTION = 0.94;    // stone-on-stone bounciness
 export const STOP_SPEED = 4;        // below this a stone is at rest
+
+// Signature mechanic — the ICE GROOVE. Sweeping carves a glowing groove into
+// the ice ahead of the stone; it lasts the whole end. Any later stone that
+// slides across a groove is gently guided along it: the groove only bends
+// the direction of travel (speed is preserved, never added), weakly at high
+// speed and clearly as the stone slows — like a real track worn into the ice.
+export const GROOVE_RADIUS = 34;    // px: how close to the groove line it bites
+export const GROOVE_PULL = 24;      // px/s^2 peak lateral pull toward the line
+export const GROOVE_ALIGN = 1.25;   // 1/s: heading alignment rate along groove
+export const GROOVE_MIN_SPEED = 14; // below this the groove lets go (no creep)
 
 export const speedForPower = p => 170 + 600 * p;              // charge 0..1 -> px/s
 export const powerForSpeed = v => (v - 170) / 600;

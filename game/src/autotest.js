@@ -2,7 +2,7 @@
 // physics, then plays a full match with deliberately messy inputs and
 // reports PASS/FAIL lines into the page status element.
 import { HACK, HOUSE, speedForPower, frictionAt, curlAccel } from './config.js';
-import { makeStone, stepStones, speedOf } from './physics.js';
+import { makeStone, stepStones, speedOf, predictStop } from './physics.js';
 
 const results = [];
 const check = (name, ok, detail = '') =>
@@ -107,6 +107,39 @@ check('curl grows as the stone slows',
   check('sweeping straightens the line', Math.abs(swept.y - HACK.y) < Math.abs(plain.y - HACK.y),
     `dy swept ${(swept.y - HACK.y).toFixed(0)}px vs plain ${(plain.y - HACK.y).toFixed(0)}px`);
 }
+// 6c. Ice groove: a stone crossing a carved groove is guided along it
+// (direction bends toward the groove, speed never rises), and the aim
+// prediction that simulates grooves matches the real stop.
+{
+  const grooves = [];
+  let px = 430, py = HOUSE.y;
+  for (let i = 1; i <= 26; i++) {
+    const t = i / 26;
+    const x = 430 + t * 540, y = HOUSE.y + Math.sin(t * Math.PI) * 10 + t * 64;
+    grooves.push({ x1: px, y1: py, x2: x, y2: y, team: 'red' });
+    px = x; py = y;
+  }
+  const runGroove = gr => {
+    const s = makeStone('red', 7, HACK.x, HACK.y);
+    s.vx = speedForPower(0.383);
+    let prev = speedOf(s), rose = false, rode = false;
+    for (let t = 0; t < 16 && speedOf(s) > 0; t += 1 / 120) {
+      stepStones([s], 1 / 120, -1, gr);
+      if (speedOf(s) > prev + 0.5) rose = true;
+      prev = speedOf(s);
+      if (s.inGroove) rode = true;
+    }
+    return { s, rose, rode };
+  };
+  const plain = runGroove([]).s;
+  const grooved = runGroove(grooves);
+  check('groove guides stone toward groove line', grooved.rode && grooved.s.y > plain.y + 18,
+    `stop y ${plain.y.toFixed(0)} -> ${grooved.s.y.toFixed(0)} (+${(grooved.s.y - plain.y).toFixed(0)}px)`);
+  check('groove never adds speed (direction only)', !grooved.rose);
+  const pred = predictStop(HACK.x, HACK.y, 0, speedForPower(0.383), 0, grooves);
+  const err = Math.hypot(pred.stop.x - grooved.s.x, pred.stop.y - grooved.s.y);
+  check('aim prediction includes groove (stop matches)', err < 6, `err=${err.toFixed(1)}px`);
+}
 // 7. Full match with messy play: max-power blasts, wild angles, sweep spam.
 const api = window.__curling;
 const waitFor = (fn, timeoutMs, label = '') => new Promise((resolve, reject) => {
@@ -179,6 +212,24 @@ async function playMatch() {
   check('free guard zone restores guard, removes thrown stone',
     guardStone.active && Math.abs(guardStone.x - 800) < 1 && hitter.active === false,
     `guard x=${guardStone.x.toFixed(0)} active=${guardStone.active} hitter active=${hitter.active}`);
+  // 10. Sweeping carves a groove; a fresh end clears it (fresh ice).
+  api.startMatch();
+  stepUntil(() => api.state.phase === 'aim' && api.state.turnTeam === 'red', 30, 'groove-aim');
+  api.throwStone(0.383, 0.2, 0);
+  api.setSweep(true);
+  api.step(2.5);
+  api.setSweep(false);
+  check('sweeping carves an ice groove', api.state.grooves.length >= 5,
+    `${api.state.grooves.length} groove segments carved`);
+  api.startMatch();
+  check('new end clears the groove', api.state.grooves.length === 0);
+  // 11. Slow-motion recovers to full speed on its own (never soft-locks).
+  api.state.slowmo = 1.2;
+  api.step(0.1);
+  const slowedScale = api.state.timeScale;
+  api.step(3);
+  check('slow-motion engages then recovers', slowedScale === 0.35 && api.state.timeScale === 1,
+    `scale ${slowedScale} -> ${api.state.timeScale}`);
 }
 playMatch()
   .catch(err => check('full match completes without soft-lock', false, String(err)))
@@ -186,6 +237,7 @@ playMatch()
     const passed = results.filter(r => r.startsWith('PASS')).length;
     const summary = `AUTOTEST ${passed}/${results.length} PASS`;
     document.title = summary;
+    window.__curling.state.paused = true;   // freeze hint overwriting results
     document.getElementById('status').textContent = summary + '\n' + results.join('\n');
     window.__testResults = results;
   });

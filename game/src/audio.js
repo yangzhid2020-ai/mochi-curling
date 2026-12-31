@@ -1,5 +1,8 @@
-// Synthesised sound: sliding rumble, sweeping hiss, stone clicks, score chime.
-// No audio files; everything is WebAudio oscillators and filtered noise.
+// Sound: synthesised sliding rumble, sweeping hiss, stone clicks, score
+// chime (WebAudio oscillators + filtered noise), layered with three CC0
+// samples from the local SFX Kit library (impact-heavy / confetti / shimmer,
+// loudness-matched, peak <= -3dBTP) for the big broadcast moments. Samples
+// load lazily and every cue falls back to synthesis if a file is missing.
 let ac = null, master = null, slideGain = null, sweepGain = null;
 export let muted = false;
 
@@ -71,3 +74,31 @@ export const sndScore = good => {
 };
 export const sndButton = () => tone(740, 0.08, 'triangle', 0.15);
 export const sndHogged = () => tone(220, 0.3, 'sawtooth', 0.08, 0, 140);
+
+// CC0 sample layer (SFX Kit). Decoded once on first use; small pitch
+// variation per play so repeated cues never sound stamped out.
+const samples = {};
+function playSample(name, vol = 0.6) {
+  if (!ensure()) return false;
+  const entry = samples[name];
+  if (entry === 'loading' || entry === 'failed') return false;
+  if (!entry) {
+    samples[name] = 'loading';
+    fetch(`assets/sfx-${name}.mp3`)
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(buf => ac.decodeAudioData(buf))
+      .then(decoded => { samples[name] = decoded; })
+      .catch(() => { samples[name] = 'failed'; });
+    return false;
+  }
+  const src = ac.createBufferSource();
+  src.buffer = entry;
+  src.playbackRate.value = 0.96 + Math.random() * 0.08;
+  const g = ac.createGain(); g.gain.value = vol;
+  src.connect(g).connect(master);
+  src.start();
+  return true;
+}
+export const sndBigHit = () => { if (!playSample('impact', 0.85)) sndClick(320); };
+export const sndConfetti = () => { if (!playSample('confetti', 0.55)) sndScore(true); };
+export const sndGroove = () => { if (!playSample('shimmer', 0.5)) tone(1568, 0.4, 'sine', 0.1, 0, 2093); };
